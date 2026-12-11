@@ -1,0 +1,187 @@
+Neo experiment: a stopwatch in the F9 panel, so that every run of a test is cut at the same seconds
+
+Purpose: A/B runs of a build were compared over different stretches of play. A stopwatch the player starts at a
+  fixed spot (F8, or `timer=start:<stamp>` in neo-live.txt, which a .cmd writes) and stops after the same time (F7,
+  or `timer=stop:<stamp>`) shows as a row "Timer" of the F9 panel, and each press is logged ("neo timer: start",
+  "neo timer: stop after mm:ss"), so a log can be cut to exactly that window.
+Roadmap: none (test aid, nothing in the picture changes)
+Switch: none to turn on: the keys F8 and F7 are read while the game's window has the focus (every 0.1 s, in one
+  small thread), and the file line is read once a second. A press does nothing else. The row shows only after the
+  first start.
+Quality: none.
+Cache: none.
+Measured: used in the 2026-12-11 test runs (RTX 3060 Laptop 6 GB); the stamp parsing and the clock are unit tested.
+Applies-to: Neo Test 5 (neo-t5) with patches common/0009 and common/0010 applied.
+
+diff --git a/crates/larp-gpu/src/neolive.rs b/crates/larp-gpu/src/neolive.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-gpu/src/neolive.rs
+@@ -0,0 +1,127 @@
++//! Neo experiment: a stopwatch for tests (F8 starts, F7 stops, or `timer=start:<stamp>` / `timer=stop:<stamp>`
++//! in `neo-live.txt` beside `larp.exe`, read once a second), shown as a row of the F9 panel and logged
++//! ("neo timer: start", "neo timer: stop after mm:ss"), so that every run of a test is cut at the same seconds.
++//! The keys are read while the game's window has the focus. Nothing else reads or writes the file.
++
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Mutex, Once};
++use std::time::{Duration, Instant};
++
++// The stopwatch (patch 0017): the same seconds on every run of a test. F8 starts it (again from zero), F7 stops
++// it; the line `timer=start:<stamp>` or `timer=stop:<stamp>` in the file does the same (a new stamp is a new
++// press: `bin\cronometro.ps1` writes it). It shows as a row of the F9 panel and each press is logged.
++static TIMER: Mutex<Option<(Instant, Option<Duration>)>> = Mutex::new(None);
++static TIMER_PRESSES: AtomicU64 = AtomicU64::new(0);
++
++fn timer_start() {
++    *TIMER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), None));
++    TIMER_PRESSES.fetch_add(1, Relaxed);
++    tracing::info!("neo timer: start (F8 or neo-live.txt)");
++}
++
++fn timer_stop() {
++    let mut t = TIMER.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some((began, stopped @ None)) = t.as_mut() {
++        let after = began.elapsed();
++        *stopped = Some(after);
++        tracing::info!("neo timer: stop after {} (F7 or neo-live.txt)", clock(after));
++    }
++}
++
++fn clock(d: Duration) -> String {
++    let s = d.as_secs();
++    format!("{:02}:{:02}", s / 60, s % 60)
++}
++
++/// The stopwatch's reading for the panel: its time, and whether it runs. `None` before the first start.
++pub(crate) fn timer() -> Option<(String, bool)> {
++    let t = TIMER.lock().unwrap_or_else(|e| e.into_inner());
++    t.map(|(began, stopped)| match stopped {
++        Some(after) => (clock(after), false),
++        None => (clock(began.elapsed()), true),
++    })
++}
++
++/// `timer=start:<stamp>` or `timer=stop:<stamp>` in the text of the file.
++fn parse_timer(text: &str) -> Option<(bool, String)> {
++    for line in text.lines() {
++        let Some((key, value)) = line.split_once('=') else { continue };
++        if key.trim().eq_ignore_ascii_case("timer") {
++            let (verb, stamp) = value.trim().split_once(':').unwrap_or((value.trim(), ""));
++            match verb.to_ascii_lowercase().as_str() {
++                "start" => return Some((true, stamp.to_owned())),
++                "stop" => return Some((false, stamp.to_owned())),
++                _ => {}
++            }
++        }
++    }
++    None
++}
++
++/// Whether the key (a virtual-key code) is down while the game's window has the focus.
++fn key_down(vk: i32) -> bool {
++    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
++    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
++    let mut pid = 0u32;
++    // SAFETY: plain queries of the foreground window and the key's state.
++    unsafe {
++        let window = GetForegroundWindow();
++        !window.is_invalid()
++            && GetWindowThreadProcessId(window, Some(&mut pid)) != 0
++            && pid == std::process::id()
++            && GetAsyncKeyState(vk) as u16 & 0x8000 != 0
++    }
++}
++
++/// Starts the reading thread once.
++pub(crate) fn start() {
++    static STARTED: Once = Once::new();
++    STARTED.call_once(|| {
++        let Some(path) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("neo-live.txt"))) else {
++            return;
++        };
++        let _ = std::thread::Builder::new().name("larp neo live".into()).spawn(move || {
++            let (mut f7, mut f8) = (false, false);
++            let mut stamp: Option<(bool, String)> = None;
++            let mut tick = 0u32;
++            loop {
++                // Every tenth of a second: the stopwatch's keys. Every tenth tick (a second): the file.
++                let (d7, d8) = (key_down(0x76), key_down(0x77));
++                if d8 && !f8 {
++                    timer_start();
++                }
++                if d7 && !f7 {
++                    timer_stop();
++                }
++                (f7, f8) = (d7, d8);
++                if tick % 10 == 0 {
++                    let text = std::fs::read_to_string(&path).unwrap_or_default();
++                    let asked = parse_timer(&text);
++                    if asked != stamp {
++                        // The first reading (what a file left from before holds) is not a press.
++                        if let (Some((start, _)), true) = (&asked, tick > 0) {
++                            if *start { timer_start() } else { timer_stop() }
++                        }
++                        stamp = asked;
++                    }
++                }
++                tick = tick.wrapping_add(1);
++                std::thread::sleep(Duration::from_millis(100));
++            }
++        });
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_the_timer_line() {
++        assert_eq!(parse_timer("other=1\ntimer=start:123\n"), Some((true, "123".into())));
++        assert_eq!(parse_timer("TIMER = stop:9"), Some((false, "9".into())));
++        assert_eq!(parse_timer("timer=maybe"), None);
++        assert_eq!(parse_timer("other=1"), None);
++        assert_eq!(clock(Duration::from_secs(754)), "12:34");
++    }
++}
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -14908,6 +14908,7 @@
+         crate::overlay::perf::second(busy, copy_mb);
+         crate::hostmem::second();
+         crate::sessionwatch::second(elapsed.as_secs_f64(), fps, gpu, draws);
++        crate::neolive::start();
+         crate::heapfeed::line(frames);
+         copy_line(frames);
+         presents_ahead_line();
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -30,6 +30,7 @@
+ mod sparse;
+ pub mod cardmem;
+ mod hostmem;
++mod neolive;
+ mod sessionwatch;
+ mod poolheap;
+ mod ownedslab;
+diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -488,6 +488,14 @@
+                 head.push(span(3, "fps", Tone::Dim));
+             }
+             let mut rows = vec![Row { band: Band::Head, spans: head }];
++            // Neo's stopwatch (F8 starts, F7 stops; `crate::neolive`): the same seconds on every run of a test.
++            if let Some((time, running)) = crate::neolive::timer() {
++                rows.push(line(
++                    if running { "Timer" } else { "Timer (stopped)" },
++                    time,
++                    if running { Tone::Heading } else { Tone::Dim },
++                ));
++            }
+             // The frames' times, a bar each, the top of the graph the
+             // longest (at least 33.3 ms, a frame at 30 fps); one more than
+             // half again as long as the median is a hitch.

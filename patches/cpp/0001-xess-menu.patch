@@ -1,0 +1,49 @@
+diff --git a/ffi/larp-gpu-ffi/src/lib.rs b/ffi/larp-gpu-ffi/src/lib.rs
+index a5081db..460098c 100644
+--- a/ffi/larp-gpu-ffi/src/lib.rs
++++ b/ffi/larp-gpu-ffi/src/lib.rs
+@@ -635,7 +635,9 @@ pub extern "C" fn larp_rs_dlssfg_ask(count: u32) -> u32 {
+ 
+ #[unsafe(no_mangle)]
+ pub extern "C" fn larp_rs_dlssfg_ask_generator(has: bool, which: u32) {
+-    larp_gpu::dlssfg::ask_generator(has.then_some(which));
++    // 5 is Intel XeSS (patches/rust/common/0009): its own swap chain, made at the start.
++    larp_gpu::xefg::ask_menu(has && which == 5);
++    larp_gpu::dlssfg::ask_generator(has.then_some(which).filter(|w| *w != 5));
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -677,7 +679,7 @@ pub unsafe extern "C" fn larp_rs_status(which: u32, buf: *mut u8, cap: usize) ->
+     let text = match which {
+         0 => larp_gpu::reflex::status(),
+         1 => larp_gpu::dlss::status(),
+-        2 => larp_gpu::dlssfg::status(),
++        2 => larp_gpu::xefg::menu_status().unwrap_or_else(larp_gpu::dlssfg::status),
+         3 => larp_gpu::sharpen::status(),
+         4 => larp_gpu::cardmem::texture_drop_status(),
+         _ => String::new(),
+diff --git a/src/game/settings.cpp b/src/game/settings.cpp
+index 2b2ada2..6e72598 100644
+--- a/src/game/settings.cpp
++++ b/src/game/settings.cpp
+@@ -77,7 +77,7 @@ constexpr Choice SHARPENINGS[] = {
+ };
+ constexpr Choice FRAME_GENERATIONS[] = {c("off", 0.0), c("2x", 1.0), c("3x", 2.0),
+                                         c("4x", 3.0),  c("5x", 4.0), c("6x", 5.0)};
+-constexpr Choice FRAME_GENERATORS[] = {c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)};
++constexpr Choice FRAME_GENERATORS[] = {c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("xess", 5.0)};
+ constexpr Choice REFLEX_MODES[] = {c("off", 0.0), c("on", 1.0), c("boost", 2.0)};
+ constexpr Choice TEXTURE_DETAILS[] = {c("full", 0.0), c("1 level down", 1.0),
+                                       c("2 levels down", 2.0)};
+diff --git a/src/hle/settings_win.cpp b/src/hle/settings_win.cpp
+index 7e2dd81..49f8607 100644
+--- a/src/hle/settings_win.cpp
++++ b/src/hle/settings_win.cpp
+@@ -253,6 +253,7 @@ std::optional<std::pair<std::string, double>> env_of(const Setting& s) {
+       else if (t == "2") value = 2.0;
+       else if (t == "3") value = 3.0;
+       else if (t == "4" && s.target.tag == Tag::FrameGenerator) value = 4.0;
++      else if (t == "5" && s.target.tag == Tag::FrameGenerator) value = 5.0;
+       else value = choice_of(s, t);
+       break;
+     // An offset from -2 to 2, or off.

@@ -1,0 +1,215 @@
+Neo experiment: the fed graphics heap in card memory the CPU maps, written in place (opt-in)
+
+Purpose: Ported from Clancy (CLANCY_FED_MAPPED; GPL-3.0-or-later; the same idea is LARP_HEAP_DIRECT in
+  DropItLikeItsHot, from PR #289). The title's graphics heap (174 MB) is fed to the card by copies on the copy
+  queue and every submission waits for them. Here the card buffer is made in D3D12_HEAP_TYPE_GPU_UPLOAD memory
+  (large BAR, Windows 11 24H2 or later; the host says supported=true on this build's test PC) and the title's
+  announcements are written straight into it, then a store fence; no copy is queued. Where the host has no such
+  memory the heap is fed by copies as before. Unlike DropItLikeItsHot's version there are no queued copies at
+  all in this mode, so an older copy cannot overwrite a newer write; a write can reach bytes the GPU is still
+  reading from an earlier frame, which is what the console does too (Clancy measured it; DILIH counts 0.36 %
+  of announcements touching a stripe a submission in flight read).
+Roadmap: design/PERF-ROADMAP.md item 4 ("preparing") and item 3 (queue time)
+Switch: LARP_NEO_HEAP_DIRECT=1 (or on, true, yes), default OFF. Restart needed (read once).
+Quality: none intended; check for flicker or wrong geometry, which would show as the check below failing.
+Cache: none.
+Measured: compiles; not run in-game yet. Upstream (Clancy PERF_PLAN, their own card): preparing 2.4 ->
+  1.4 ms, P99 45.7-53.6 -> 43.3-44.4 ms, working set -0.4 GB, card memory +70 MB. Costs card memory on a
+  6 GB card that is already over budget: compare card use and peak.
+Applies-to: release 06c7b857 with patches common/0001 to 0011 applied (host.rs, shadow.rs, heapfeed.rs).
+
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -18239,2 +18239,62 @@
+ 
++    /// [`Host::uav_buffer_in_heap`], with the heap in card memory the CPU maps
++    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it: a large BAR) and
++    /// the buffer mapped: its first byte for the CPU, write-combined (to be
++    /// written, not read). `None` where the host has no such heaps or one
++    /// could not be made. Neo experiment (`LARP_NEO_HEAP_DIRECT`), after Clancy's
++    /// `uav_buffer_in_mapped_heap` (GPL-3.0-or-later).
++    #[track_caller]
++    pub(crate) fn uav_buffer_in_mapped_heap(
++        &self,
++        pool: Pool,
++        size: u64,
++        lead: u64,
++    ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
++        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
++        // SAFETY: a plain query into a struct of its size.
++        let asked = unsafe {
++            self.device.CheckFeatureSupport(
++                D3D12_FEATURE_D3D12_OPTIONS16,
++                (&raw mut options).cast(),
++                size_of_val(&options) as u32,
++            )
++        };
++        if asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
++            tracing::info!("neo: no card memory the CPU maps (GPUUploadHeapSupported off); the fed heap goes through copies");
++            return None;
++        }
++        let desc = D3D12_HEAP_DESC {
++            SizeInBytes: lead.saturating_add(size).max(1),
++            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
++            Alignment: 0,
++            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
++        };
++        let mut heap: Option<ID3D12Heap> = None;
++        // SAFETY: plain creation.
++        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
++        let heap = match made.ok().and(heap) {
++            Some(heap) => heap,
++            None => {
++                tracing::warn!(size, "neo: no heap in card memory the CPU maps; the fed heap goes through copies");
++                return None;
++            }
++        };
++        let buffer = self.uav_buffer_from(&heap, lead, size)?;
++        let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
++        // SAFETY: a buffer of a CPU-visible heap; mapped for the run (no range read).
++        let mapped = unsafe { buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data)) };
++        if mapped.is_err() || data.is_null() {
++            tracing::warn!(size, "neo: a buffer in card memory the CPU maps could not be mapped; the fed heap goes through copies");
++            return None;
++        }
++        // Counted only now that the heap stands (a failed try leaves nothing behind but the dropped heap).
++        crate::made::at("card buffer", size);
++        MADE[4].fetch_add(1, Ordering::Relaxed);
++        MADE[5].fetch_add(size, Ordering::Relaxed);
++        crate::hostmem::heap(pool, &heap);
++        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
++        note_buffer("unordered access, over a CPU-mapped heap of its own", &buffer, size);
++        Some((buffer, heap, data.cast()))
++    }
++
+     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte
+diff --git a/crates/larp-gpu/src/heapfeed.rs b/crates/larp-gpu/src/heapfeed.rs
+index 4b0acfc..8a2d4a2 100644
+--- a/crates/larp-gpu/src/heapfeed.rs
++++ b/crates/larp-gpu/src/heapfeed.rs
+@@ -229,2 +229,29 @@ const MAX_BRIDGED_GAP_BYTES: u64 = 512 << 10;
+ 
++/// `LARP_NEO_HEAP_DIRECT=1`: the fed heap is made in card memory the CPU maps and
++/// the title's announcements are written into it in place, with no copy queued
++/// (Clancy's `CLANCY_FED_MAPPED`, GPL-3.0-or-later). Default OFF. Read once.
++pub(crate) fn direct_wanted() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var("LARP_NEO_HEAP_DIRECT")
++            .ok()
++            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
++        tracing::info!(on, "neo: the fed graphics heap in card memory the CPU maps (LARP_NEO_HEAP_DIRECT, off unless 1)");
++        on
++    })
++}
++
++/// Bytes went straight into the mapped card buffer: the CPU's write-combined
++/// stores are drained before the feed's lock is let go, so that a submission
++/// made after the announcement sees them.
++fn written_through() {
++    #[cfg(target_arch = "x86_64")]
++    // SAFETY: a plain store fence; SSE is in every x86-64 CPU.
++    unsafe {
++        std::arch::x86_64::_mm_sfence()
++    };
++    #[cfg(not(target_arch = "x86_64"))]
++    std::sync::atomic::fence(Ordering::SeqCst);
++}
++
+ fn coalesce_on() -> bool {
+@@ -494,2 +521,6 @@ struct Feed {
+     heap: Option<Heap>,
++    /// The card buffer's first byte as the CPU maps it, where it lies in card
++    /// memory the CPU maps (`LARP_NEO_HEAP_DIRECT`): announcements go there at
++    /// once and no copy is queued. 0: fed by copies.
++    mapped: usize,
+     queued: Vec<Queued>,
+@@ -520,2 +551,3 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
+     heap: None,
++    mapped: 0,
+     queued: Vec::new(),
+@@ -800,2 +832,18 @@ impl Feed {
+         debug_assert!(byte_len > 0);
++        if self.mapped != 0 {
++            // Straight into the card buffer (card memory the CPU maps): no upload memory, no copy.
++            let into = (self.mapped + (from - start)) as *mut u8;
++            #[cfg(feature = "diagnostics")]
++            if let Some(model) = &mut self.model {
++                let beside = &mut model[from - start..to - start];
++                take(from, beside.as_mut_ptr(), byte_len);
++                // SAFETY: `into` is the mapped card buffer's range for `[from, to)`, apart from the model.
++                unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), into, byte_len) };
++                written_through();
++                return Ok(());
++            }
++            take(from, into, byte_len);
++            written_through();
++            return Ok(());
++        }
+         if coalesce_on() && byte_len <= SMALL_MAX {
+@@ -892,2 +940,3 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+         }
++        feed.mapped = shadow.fed_mapped().map_or(0, |m| m as usize);
+         if let Err(want) = feed.queue(start, start, end, &mut made) {
+@@ -924,2 +973,8 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+         drop(made);
++        if feed_mapped_now() {
++            tracing::info!(
++                "the title's graphics heap {start:#x}+{len:#x}: one buffer in card memory the CPU maps, written from title \
++                 memory at the title's announcements (LARP_NEO_HEAP_DIRECT); no copies, nothing compared, nothing fetched back"
++            );
++        } else {
+         tracing::info!(
+@@ -928,2 +983,3 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+         );
++        }
+         return true;
+@@ -932,2 +988,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+ 
++/// Whether the fed heap is written straight into card memory the CPU maps.
++fn feed_mapped_now() -> bool {
++    feed().mapped != 0
++}
++
+ /// The fed heap, if it holds title memory `[start, start + len)`: another
+diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
+index 26e7888..bd95253 100644
+--- a/crates/larp-gpu/src/shadow.rs
++++ b/crates/larp-gpu/src/shadow.rs
+@@ -153,2 +153,5 @@ struct Lines {
+     made: Mutex<Vec<(u64, ID3D12Resource)>>,
++    /// The buffer's first byte as the CPU maps it where the heap is in card
++    /// memory the CPU maps (`LARP_NEO_HEAP_DIRECT`); 0 where not.
++    mapped: usize,
+ }
+@@ -2092,3 +2095,14 @@ impl Shadow {
+         let size = len.next_multiple_of(1 << 16);
+-        let (buffer, heap) = host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?;
++        let host = host()?;
++        // Neo experiment: in card memory the CPU maps where asked and the host has it.
++        let mapped = crate::heapfeed::direct_wanted()
++            .then(|| host.uav_buffer_in_mapped_heap(crate::hostmem::Pool::FedHeap, size, LEAD))
++            .flatten();
++        let (buffer, heap, mapped) = match mapped {
++            Some((buffer, heap, data)) => (buffer, heap, data as usize),
++            None => {
++                let (buffer, heap) = host.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?;
++                (buffer, heap, 0)
++            }
++        };
+         crate::host::name(&buffer, || format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory"));
+@@ -2100,3 +2114,3 @@ impl Shadow {
+         shadow.fed = true;
+-        shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()) });
++        shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()), mapped });
+         Some(shadow)
+@@ -2104,2 +2118,8 @@ impl Shadow {
+ 
++    /// The fed heap's card buffer as the CPU maps it (its first byte, the
++    /// title buffer's first byte), where it lies in card memory the CPU maps.
++    pub(crate) fn fed_mapped(&self) -> Option<*mut u8> {
++        self.lines.as_ref().map(|l| l.mapped).filter(|&m| m != 0).map(|m| m as *mut u8)
++    }
++
+     /// Whether the copy's bytes can be had in a buffer on another element

@@ -1,0 +1,18 @@
+UNOFFICIAL BUILD (not by LarpCity): neo-t5 plus the patches in patches\ (Intel XeSS frame generation, session watch, stopwatch, an experimental heap switch). Source: this repository.
+
+LarpCity Neo — Test 5 (Windows NVIDIA) — EXPERIMENTAL C++ edition
+
+This is NOT the regular LarpCity build. LarpCity Neo is a separate, experimental edition in which the program is being
+rewritten in C++. The regular LarpCity builds (v1.2.x) and the Latest release stay at
+https://github.com/larpcity/larp/releases. In Neo the loader, the console's system services and the hooks into the
+title are C++; the GPU and shader layer is still the released LarpCity Rust code, linked into larp.exe. Neo has had
+far less testing, lacks some features (README-NEO.txt lists them) and is not performance-gated. It installs into its
+own LarpNeo folder and does not read or write a Larp folder. Report Neo problems at
+https://github.com/larpcity/larpcity-neo/issues, not in the larp repository.
+
+Build: neo-t5 (pre-release, Windows NVIDIA, FULL)
+Built from: https://github.com/larpcity/larpcity-neo at 4d5a01f1e8964fa00b525cedbe86c3498cbead96
+Embeds: the GPU and shader code of https://github.com/larpcity/larp at 06c7b8573e2062678a3f8ee3e463ee9abffc2d48 (the commit of v1.2.6-rc.2), rustc 1.98.1
+Install: a new folder; never extract over a Larp folder. There is no UPDATE zip. Going back: delete the LarpNeo folder.
+Shader Cache Impact: FULL vs every LarpCity v1.2.x build and vs Neo Test 1 and 2: the first start rebuilds the shader cache; a copied v1.2.x cache is not reused (this build has shader-translation fixes merged upstream after v1.2.6-rc.2). Neo's cache is its own folder, LarpNeo\cache; the rebuild happens once.
+larp.exe SHA-256: EB7838572095887D71023BAAB6F75F1DFCC86CFB7991568253DD6E17D8350D69
