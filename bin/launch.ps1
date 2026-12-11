@@ -81,9 +81,6 @@ if ($opt['graphics_mode'] -notin 'default', 'low', 'lowest') {
 }
 if ($opt['graphics_mode'] -ne 'default') {
     $env:LARP_GRAPHICS_MODE = $opt['graphics_mode']
-    $env:LARP_NEO_PAGER_PARK = '1'
-    $env:LARP_NEO_COMPILE_RAM_GUARD = '1'
-    $env:LARP_XMA_PRIORITY = '0'
     if ($opt['frame_rate'] -eq '60') { Remove-Item env:LARP_FRAME_RATE }
     if ($opt['preload_threads'] -eq 'high') { Remove-Item env:LARP_PRELOAD_THREADS }
 }
