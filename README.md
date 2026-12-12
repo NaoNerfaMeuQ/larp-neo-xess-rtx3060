@@ -12,6 +12,12 @@ Feito e testado em: Dell G15, RTX 3060 Laptop **6 GB**, 16 GB de RAM, 1080p. Uma
    A primeira abertura recompila os shaders e demora; as seguintes são normais.
 4. No jogo, **F10**: *Frame generator = xess*, frame generation **2x**, e **reinicie o jogo**. **F9** mostra o painel de desempenho.
 
+## LarpBench: benchmark com menu dentro do jogo (`bench/`)
+Menu **F4** para medir o desempenho de forma repetível: fixa horário e clima, toca rotas de câmera e grava VRAM, temperatura,
+clock e carga da GPU por cena (o FPS vem do log do Neo, com `bench-fps.ps1`). **Só mede**: não altera densidade, LOD nem
+qualidade. Opções (horário, clima, velocidade da rota, warm-up) ficam em `mods\LarpBench.ini`. As 6 rotas padrão vêm junto.
+Manual em [`bench/README.md`](bench/README.md); DLL pronta na aba Releases (`bench-v0.1.0`). Build 1.0.2.1 do jogo apenas.
+
 ## Para testar de forma justa
 - Mesmo lugar, mesma duração. **F8** inicia o cronômetro (aparece no painel F9), **F7** para.
 - Ao fechar, `series-s.cmd` mostra o resumo; `resumo.cmd` mostra de novo (`logs\resumo.txt`).
