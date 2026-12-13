@@ -10,4 +10,4 @@ if not exist "%NEO%\LarpBench.dll" if not exist "%~dp0LarpBench.dll" (echo LarpB
 if not exist "%NEO%\mods" mkdir "%NEO%\mods"
 if exist "%NEO%\LarpBench.dll" (copy /y "%NEO%\LarpBench.dll" "%NEO%\mods\LarpBench.dll" >nul) else (copy /y "%~dp0LarpBench.dll" "%NEO%\mods\LarpBench.dll" >nul)
 echo LarpBench instalado em "%NEO%\mods". No jogo, dentro do mundo, aperte F4.
-if exist "%~dp0routes\route-1.txt" (copy /y "%~dp0routes\route-*.txt" "%NEO%\mods\" >nul & echo Rotas padrao copiadas.) else echo Aviso: nao achei a pasta routes ao lado deste arquivo.
+if exist "%~dp0routes\route-1.txt" (mkdir "%NEO%\mods\routes" 2>nul & copy /y "%~dp0routes\route-*.txt" "%NEO%\mods\routes\" >nul & echo Rotas padrao copiadas.) else echo Aviso: nao achei a pasta routes ao lado deste arquivo.

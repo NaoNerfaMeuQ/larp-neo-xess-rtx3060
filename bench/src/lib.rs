@@ -119,7 +119,9 @@ fn load_all() -> Vec<Seg> {
     let mut segs = Vec::new();
     for n in 1.. {
         let name = format!("route-{n}.txt");
-        let p = dir_file(&name);
+        // routes\route-N.txt first; route-N.txt next to the DLL still works
+        let mut p = dir_file(&format!("routes/{name}"));
+        if !p.exists() { p = dir_file(&name); }
         if !p.exists() { break; }
         let pts = load_route(&p);
         if pts.len() >= 2 { segs.push(Seg { name, pts }); }
@@ -149,7 +151,7 @@ fn player() -> Option<[u64; 2]> {
 fn start(p: &mut Play) {
     let segs = load_all();
     if segs.is_empty() {
-        log("no route-N.txt next to the DLL; nothing to play");
+        log("no route-N.txt in routes\\ next to the DLL; nothing to play");
         report::beep(0x10);
         return;
     }
