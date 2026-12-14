@@ -100,7 +100,8 @@ pub fn finish(ok: bool) {
 fn save(s: &mut State, done: bool) {
     let dir = crate::dir_file("bench");
     let _ = std::fs::create_dir_all(&dir);
-    let mut out = format!("LarpBench {} ({})\nFPS is not measured here: take it from the Neo log (logs\\play.log) inside each segment's time window.\n\n", s.stamp, if done { "complete" } else { "partial" });
+    let mut out = format!("LarpBench {} ({})\nFPS is not measured here: take it from the Neo log (logs\\play.log) inside each segment's time window.\nSettings: route speed {}%, repeats {}, time of day {}, weather {}.\n\n", s.stamp, if done { "complete" } else { "partial" },
+        crate::menu::SPEED.load(Ordering::Relaxed), crate::menu::REPEATS.load(Ordering::Relaxed), crate::menu::HOUR.load(Ordering::Relaxed), crate::menu::WEATHER.load(Ordering::Relaxed));
     out.push_str(&s.report);
     if done { let _ = writeln!(out, "Highest game VRAM in the run: {:.0} MB", s.vmax); }
     let _ = std::fs::write(dir.join(format!("bench-{}.txt", s.stamp)), out);
@@ -202,6 +203,15 @@ pub fn run_sampler() {
                 1 => beep(0),
                 2 => beep(0x40),
                 _ => {}
+            }
+        }
+        if tick % 5 == 0 {
+            // GPU strip for the F9 panel; never while a benchmark runs (the bench stays neutral)
+            if crate::STATS_ON.load(Ordering::Relaxed) && !COLLECT.load(Ordering::Acquire) && MODE.load(Ordering::Relaxed) == 0 {
+                let s = sample(&hw, 0.0);
+                crate::overlay::set_stats(&format!("GPU {} C   {:.0} W   {} MHz", s.temp, s.power, s.clock));
+            } else {
+                crate::overlay::set_stats("");
             }
         }
         if tick % 10 == 0 && COLLECT.load(Ordering::Acquire) {

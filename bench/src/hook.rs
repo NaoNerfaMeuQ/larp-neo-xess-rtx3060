@@ -1,8 +1,9 @@
 //! Script-thread hook and native calls.
 //!
-//! Scans the game's script command handlers, hooks the entry of PLAYER_PED_ID and calls natives
-//! from the elected script thread. Written for game build 1.0.2.1; every byte is verified
-//! before patching.
+//! The technique (scan the game's script command handlers, hook the entry of PLAYER_PED_ID,
+//! call natives from the elected script thread) is taken from MKTrainerVI by mikakod
+//! (https://github.com/mikakod/MKTrainerVI-Public, GPL-3.0-or-later), rewritten here in a
+//! reduced form. Written for game build 1.0.2.1; every byte is verified before patching.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -211,7 +212,7 @@ fn alloc_near(target: u64) -> Option<u64> {
 
 /// Installs the hook; `job` then runs on the game's script thread, many times a second.
 static BASE: AtomicU64 = AtomicU64::new(0);
-const CAM_SETTINGS: u64 = 0x0507_3C20; // returns the camera settings object (build 1.0.2.1)
+const CAM_SETTINGS: u64 = 0x0507_3C20; // returns the camera settings object (build 1.0.2.1; same as MKTrainerVI)
 const CAM_REQUEST_VIEW: u64 = 0x041F_8D60; // (settings, state): 2 = first person
 
 /// Asks the game for the first-person view. Must run on the script thread.

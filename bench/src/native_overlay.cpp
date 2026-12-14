@@ -48,6 +48,7 @@ static DirtyTex g_dirtyTex = nullptr;
 static void (*g_worldIdentity)(float*) = nullptr;
 static HANDLE g_map = nullptr;
 static uint8_t* g_text = nullptr;
+static uint8_t* g_stats = nullptr;
 static bool g_ready = false;
 static volatile LONG g_pass10Logged = 0;
 static volatile LONG g_textLogged = 0;
@@ -224,6 +225,25 @@ static void render(const char* forced=nullptr,float ox=0,float oy=0) {
     set_blend(c,pBlend); set_raster(c,pRaster); set_depth(c,pDepth); set_stencil(c,pStencil);
     if(*reinterpret_cast<uint64_t*>(r+0x12360)!=pClip){*reinterpret_cast<uint64_t*>(r+0x12360)=pClip; r[0x12522]|=0x20;}
 }
+static void render_stats() {
+    if(!g_ready||!g_stats||!g_stats[0]||!g_stats[1]) return;
+    void* c=context(); if(!c) return;
+    char s[120]{}; memcpy(s,g_stats+1,sizeof(s)-1); s[sizeof(s)-1]=0;
+    auto* r=raw(c);
+    const uint8_t pBlend=r[0x1236C]; const uint16_t pRaster=*reinterpret_cast<uint16_t*>(r+0x1236E); const uint16_t pDepth=*reinterpret_cast<uint16_t*>(r+0x12378);
+    const uint32_t pStencil=*reinterpret_cast<uint32_t*>(r+0x12368); const uint64_t pClip=*reinterpret_cast<uint64_t*>(r+0x12360);
+    ensure_2d(c);
+    const float x1=0.40f, y=0.012f; const uint32_t BG=0xe60e0a0eu, ACC=0xffA037F5u, WHITE=0xffffffffu;
+    if(g_font && *g_font) {
+        auto* f=reinterpret_cast<Font*>(*g_font);
+        const float w=text_w(f,s,1.0f)+0.032f;
+        if(g_drawQuad){ uint32_t a=ACC,b=BG; g_drawQuad(x1,y,x1+w,y+0.040f,&b); g_drawQuad(x1,y,x1+0.004f,y+0.040f,&a); }
+        ensure_2d(c);
+        draw_text_line(c,f,s,x1+0.016f,y+0.0105f,WHITE); ensure_2d(c);
+    }
+    set_blend(c,pBlend); set_raster(c,pRaster); set_depth(c,pDepth); set_stencil(c,pStencil);
+    if(*reinterpret_cast<uint64_t*>(r+0x12360)!=pClip){*reinterpret_cast<uint64_t*>(r+0x12360)=pClip; r[0x12522]|=0x20;}
+}
 static void label_pass(int pass) {
     __try {
         if(!g_ready || !g_text || !g_text[0] || !g_text[1]) return; // only while the menu is open
@@ -235,7 +255,7 @@ static void label_pass(int pass) {
 static void __fastcall detour(int pass) {
     g_original(pass);
     static volatile LONG seq=0; LONG n=InterlockedIncrement(&seq); if(n<=120){ char b[48]; sprintf_s(b,"native HUD: pass sequence %ld = 0x%x",(long)n,pass); log_line(b); }
-    if(pass==0x10) render();
+    if(pass==0x10){ render(); __try{ render_stats(); } __except(EXCEPTION_EXECUTE_HANDLER){} }
 }
 static bool hook(void* target) {
     auto* p=reinterpret_cast<uint8_t*>(target); constexpr size_t n=14; uint8_t saved[n]; memcpy(saved,p,n);
@@ -256,5 +276,6 @@ extern "C" __declspec(dllexport) int lb_native_overlay_init(void* image) {
     g_tlsIndex=reinterpret_cast<uint32_t*>(rip(rp+0x77));g_ctxOffset=*reinterpret_cast<uint32_t*>(rp+0xa0);g_tlsInit=rip(rp+0xc0);g_hudBlend=rip(rp+0x109);g_hudRaster=reinterpret_cast<uint16_t*>(rip(rp+0x164));g_hudDepth=reinterpret_cast<uint16_t*>(rip(rp+0x22b));if(rp[0x91]==0xe8)g_getGameTls=reinterpret_cast<GameTls>(rip(rp+0x92));
     g_drawQuad=reinterpret_cast<DrawQuad>(dq);g_viewport=reinterpret_cast<GetViewport>(rip(dq+0x5c));g_worldIdentity=reinterpret_cast<void(*)(float*)>(wi);g_spriteShader=reinterpret_cast<void**>(rip(sp+3));g_spriteTech=rip(sp+10);g_spriteTexSlot=reinterpret_cast<uint16_t*>(rip(st+3));g_bindPass=reinterpret_cast<BindPass>(rip(sp+0x59));g_dirtyTex=reinterpret_cast<DirtyTex>(rip(st+0x4f));g_spriteVDecl=reinterpret_cast<void**>(rip(sv+6));g_begin=reinterpret_cast<GrcBegin>(rip(sv+0xa2));g_draw=reinterpret_cast<GrcDraw>(rip(sv+0x2e7));g_end=reinterpret_cast<GrcEnd>(rip(sv+0x30e));g_font=reinterpret_cast<void**>(rip(fa+0x75));g_embDds=reinterpret_cast<const uint8_t*>(rip(fa+3));g_fmtMem=rip(fa+0x50);g_dds2img=rip(fa+0x5d);g_destroyImg=rip(fa+0x7a);{uint8_t* cf=rip(fa+0x6b); for(int i=0;i<0x2f0;++i){ if(cf[i]==0xC7&&cf[i+1]==0x44&&cf[i+2]==0x24&&cf[i+3]==0x28&&cf[i+4]==8&&cf[i+8]==0x88&&cf[i+12]==0xE8){g_img2tex=rip(cf+i+13);break;} }}
     g_map=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,kOverlayBytes,L"Local\\LarpBenchOverlay");if(!g_map){log_line("native HUD: shared overlay mapping failed");return 0;}g_text=reinterpret_cast<uint8_t*>(MapViewOfFile(g_map,FILE_MAP_ALL_ACCESS,0,0,kOverlayBytes));if(!g_text){log_line("native HUD: map view failed");return 0;}
+    {HANDLE sm=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,128,L"Local\\LarpBenchStats"); if(sm) g_stats=reinterpret_cast<uint8_t*>(MapViewOfFile(sm,FILE_MAP_ALL_ACCESS,0,0,128));}
     if(!hook(rp)){log_line("native HUD: render-pass hook failed");return 0;}g_ready=true;log_line("native HUD: render-pass renderer enabled");return 1;
 }

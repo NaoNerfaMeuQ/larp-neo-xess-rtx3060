@@ -1,4 +1,5 @@
-//! Text shared between the script side and the native HUD renderer, through a named file mapping.
+//! Text shared between the instance that drives the benchmark and the instance that Menyoo
+//! loads as a plugin (they are separate copies of this DLL), through a named file mapping.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,5 +50,32 @@ pub fn get() -> String {
             v.push(c);
         }
         String::from_utf8_lossy(&v).into_owned()
+    }
+}
+
+static SVIEW: AtomicUsize = AtomicUsize::new(0);
+const SSIZE: usize = 128;
+
+/// Sets the one-line GPU stats strip drawn while the F9 panel is open ("" clears it).
+pub fn set_stats(text: &str) {
+    let mut v = SVIEW.load(Ordering::Acquire);
+    if v == 0 {
+        let name: Vec<u16> = "Local\\LarpBenchStats\0".encode_utf16().collect();
+        unsafe {
+            let h = CreateFileMappingW(-1isize as *mut c_void, std::ptr::null_mut(), 0x04, 0, SSIZE as u32, name.as_ptr());
+            if h.is_null() { return; }
+            let p = MapViewOfFile(h, 0xF001F, 0, 0, SSIZE);
+            if p.is_null() { return; }
+            v = p as usize;
+        }
+        SVIEW.store(v, Ordering::Release);
+    }
+    let p = v as *mut u8;
+    let b = text.as_bytes();
+    let n = b.len().min(SSIZE - 3);
+    unsafe {
+        std::ptr::copy_nonoverlapping(b.as_ptr(), p.add(1), n);
+        *p.add(1 + n) = 0;
+        *p = 1;
     }
 }

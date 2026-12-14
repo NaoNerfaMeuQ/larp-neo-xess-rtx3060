@@ -1,4 +1,4 @@
-//! In-game settings menu (drawn by the native HUD renderer, driven by the keyboard).
+//! In-game settings menu (drawn as text through the Menyoo overlay, driven by the keyboard).
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 
@@ -8,13 +8,14 @@ pub static HOUR: AtomicI32 = AtomicI32::new(-1); // -1 = leave the game's clock 
 pub static WEATHER: AtomicI32 = AtomicI32::new(0); // 0 = leave the game's weather alone
 pub static SPEED: AtomicI32 = AtomicI32::new(100); // route playback speed, percent
 pub static WARM: AtomicI32 = AtomicI32::new(8); // warm-up seconds before the first segment
+pub static REPEATS: AtomicI32 = AtomicI32::new(1); // how many times the whole set of routes is played, 1..10
 pub static APPLY_TIME: AtomicBool = AtomicBool::new(false);
 pub static APPLY_WEATHER: AtomicBool = AtomicBool::new(false);
 
-const SPEEDS: [i32; 4] = [100, 75, 50, 25];
+const SPEEDS: [i32; 7] = [25, 50, 75, 100, 150, 200, 300];
 const LABELS: [&str; 8] = ["Game default", "Clear", "Clouds", "Overcast", "Rain", "Storm", "Fog", "Snow"];
 const NAMES: [&str; 8] = ["", "sunny", "clouds", "overcast", "rain", "thunderstorm", "fog", "snow"];
-const ITEMS: i32 = 6;
+const ITEMS: i32 = 7;
 
 pub enum Action { None, Start, Changed }
 
@@ -47,6 +48,7 @@ pub fn text() -> String {
         format!("Weather        < {weather} >"),
         format!("Route speed    < {}% >", SPEED.load(Relaxed)),
         format!("Warm-up        < {} s >", WARM.load(Relaxed)),
+        format!("Repeats        < {}x >", REPEATS.load(Relaxed)),
         "Close menu".to_string(),
     ];
     let sel = SEL.load(Relaxed) as usize;
@@ -60,12 +62,13 @@ pub fn text() -> String {
         "Plays the 6 recorded routes and writes the report. F4 stops it.",
         "Fixes the time of day (clock paused) so runs are comparable.",
         "Fixes the weather so runs are comparable.",
-        "Slows the camera route; lower = easier to follow, longer run.",
+        "Camera route speed: below 100% is slower, above is faster (shorter run, harder on streaming). Compare runs at the same speed.",
         "Seconds of warm-up before the first scene (later scenes start at once).",
+        "How many times the whole set of routes is played (1-10); the report lists every run.",
         "Close the menu and save these settings.",
     ];
     out.push_str("\n~");
-    out.push_str(desc[sel.min(5)]);
+    out.push_str(desc[sel.min(6)]);
     out.push_str("\n^Up/Down move   Left/Right change   Enter ok   F4 close");
     out
 }
@@ -89,6 +92,7 @@ pub fn adjust(d: i32) -> Action {
             SPEED.store(SPEEDS[(i + d).rem_euclid(SPEEDS.len() as i32) as usize], Relaxed);
         }
         4 => WARM.store((WARM.load(Relaxed) + d).clamp(5, 30), Relaxed),
+        5 => REPEATS.store((REPEATS.load(Relaxed) + d).clamp(1, 10), Relaxed),
         _ => return Action::None,
     }
     Action::Changed
@@ -97,14 +101,14 @@ pub fn adjust(d: i32) -> Action {
 pub fn enter() -> Action {
     match SEL.load(Relaxed) {
         0 => { OPEN.store(false, Relaxed); Action::Start }
-        5 => { OPEN.store(false, Relaxed); Action::None }
+        6 => { OPEN.store(false, Relaxed); Action::None }
         _ => adjust(1),
     }
 }
 
 pub fn ini_text() -> String {
-    format!("; LarpBench settings (also changed from the in-game menu)\r\nHour = {}\r\nWeather = {}\r\nSpeed = {}\r\nWarmupSeconds = {}\r\n",
-        HOUR.load(Relaxed), WEATHER.load(Relaxed), SPEED.load(Relaxed), WARM.load(Relaxed))
+    format!("; LarpBench settings (also changed from the in-game menu)\r\nHour = {}\r\nWeather = {}\r\nSpeed = {}\r\nWarmupSeconds = {}\r\nRepeats = {}\r\n",
+        HOUR.load(Relaxed), WEATHER.load(Relaxed), SPEED.load(Relaxed), WARM.load(Relaxed), REPEATS.load(Relaxed))
 }
 
 pub fn load_ini(txt: &str) {
@@ -116,6 +120,7 @@ pub fn load_ini(txt: &str) {
             "weather" => { WEATHER.store(n.clamp(0, LABELS.len() as i32 - 1), Relaxed); APPLY_WEATHER.store(n > 0, Relaxed); }
             "speed" if SPEEDS.contains(&n) => SPEED.store(n, Relaxed),
             "warmupseconds" => WARM.store(n.clamp(5, 30), Relaxed),
+        "repeats" => REPEATS.store(n.clamp(1, 10), Relaxed),
             _ => {}
         }
     }

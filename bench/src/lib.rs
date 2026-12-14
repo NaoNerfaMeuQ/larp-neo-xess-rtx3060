@@ -1,11 +1,13 @@
 //! LarpBench: plays recorded camera routes (route-1.txt, route-2.txt, ...) in the game and writes a
 //! hardware report, so benchmarks are comparable between PCs. Game build 1.0.2.1 only.
 //!
-//! Copyright (C) the LarpBench authors. Licensed under GPL-3.0-or-later.
+//! Copyright (C) the LarpBench authors. Licensed under GPL-3.0-or-later. The script-thread
+//! technique comes from MKTrainerVI by mikakod (GPL-3.0-or-later); see NOTICE.md.
 
 mod hook;
 mod menu;
 mod overlay;
+mod plugin;
 mod report;
 
 use std::ffi::c_void;
@@ -86,6 +88,8 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 static REQ: AtomicBool = AtomicBool::new(false);
 static ABORT: AtomicBool = AtomicBool::new(false);
 static PLAYING: AtomicBool = AtomicBool::new(false);
+/// GPU stats strip next to the F9 panel; follows the F9 key.
+pub static STATS_ON: AtomicBool = AtomicBool::new(false);
 static TICKS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn dir_file(name: &str) -> PathBuf {
@@ -149,7 +153,16 @@ fn player() -> Option<[u64; 2]> {
 }
 
 fn start(p: &mut Play) {
-    let segs = load_all();
+    let base = load_all();
+    // the whole set of routes, played REPEATS times; later runs are labelled in the report
+    let runs = menu::REPEATS.load(Ordering::Relaxed).clamp(1, 10) as usize;
+    let mut segs = Vec::with_capacity(base.len() * runs);
+    for r in 1..=runs {
+        for s in &base {
+            let name = if runs > 1 { format!("{} run {r}/{runs}", s.name) } else { s.name.clone() };
+            segs.push(Seg { name, pts: s.pts.clone() });
+        }
+    }
     if segs.is_empty() {
         log("no route-N.txt in routes\\ next to the DLL; nothing to play");
         report::beep(0x10);
@@ -313,14 +326,15 @@ fn game_foreground() -> bool {
 
 fn key_loop() {
     // F4, Up, Down, Left, Right, Enter
-    const VKS: [i32; 6] = [0x73, 0x26, 0x28, 0x25, 0x27, 0x0D];
-    let mut prev = [false; 6];
+    const VKS: [i32; 7] = [0x73, 0x26, 0x28, 0x25, 0x27, 0x0D, 0x78]; // + F9
+    let mut prev = [false; 7];
     loop {
         unsafe { Sleep(30) };
-        if !game_foreground() { prev = [false; 6]; continue; }
-        let now: [bool; 6] = std::array::from_fn(|i| unsafe { GetAsyncKeyState(VKS[i]) } < 0);
+        if !game_foreground() { prev = [false; 7]; continue; }
+        let now: [bool; 7] = std::array::from_fn(|i| unsafe { GetAsyncKeyState(VKS[i]) } < 0);
         let edge = |i: usize| now[i] && !prev[i];
         let playing = PLAYING.load(Ordering::Acquire);
+        if edge(6) { STATS_ON.fetch_xor(true, Ordering::AcqRel); }
         let mut act = menu::Action::None;
         if edge(0) {
             if playing { ABORT.store(true, Ordering::Release); } else { menu::toggle(); hook::SND.store(if menu::OPEN.load(Ordering::Relaxed) { 2 } else { 3 }, Ordering::Release); }
@@ -335,7 +349,7 @@ fn key_loop() {
             if k(4) {
                 let sel = menu::sel();
                 act = menu::enter();
-                hook::SND.store(match sel { 0 => 2, 5 => 3, _ => 1 }, Ordering::Release);
+                hook::SND.store(match sel { 0 => 2, 6 => 3, _ => 1 }, Ordering::Release);
             }
         } else {
             KEYQ.store(0, Ordering::Release);
@@ -377,7 +391,7 @@ unsafe extern "system" fn worker(m: *mut c_void) -> u32 {
         if let Err(e) = hook::install(base, job) { return log(&format!("hook not installed: {e}; disabled")); }
         let native_hud = unsafe { lb_native_overlay_init(base as *mut c_void) };
         if native_hud != 0 {
-            log("native HUD renderer enabled (independent of any overlay or upscaler wrapper)");
+            log("native HUD renderer enabled (no Menyoo/OptiScaler dependency)");
         } else {
             log("native HUD renderer unavailable; menu text will not be visible");
         }
