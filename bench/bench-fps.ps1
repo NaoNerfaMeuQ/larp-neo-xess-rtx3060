@@ -11,29 +11,34 @@ param([Parameter(Mandatory)][string]$Report, [string[]]$Log)
 $ErrorActionPreference = 'Stop'
 if (-not $Log) {
     $dir = Join-Path (Split-Path (Split-Path $Report -Parent) -Parent) '..\logs'
-    $Log = @('play.log', 'play.log.err') | ForEach-Object { Join-Path $dir $_ } | Where-Object { Test-Path $_ }
+    $Log = @('play.log', 'play.log.err') | ForEach-Object { Join-Path $dir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
 }
 if (-not $Log) { throw 'No Neo log found; pass -Log <path>.' }
 $stamp = [regex]::Match((Split-Path $Report -Leaf), 'bench-(\d{8})').Groups[1].Value
 if (-not $stamp) { throw 'Unexpected report name (expected bench-YYYYMMDD-HHMMSS.txt).' }
-$day = [datetime]::ParseExact($stamp, 'yyyyMMdd', $null)
-$segs = Select-String -Path $Report -Pattern '=== Segment (\d+)/(\d+) \(([^)]*)\).*?(\d\d:\d\d:\d\d) -> (\d\d:\d\d:\d\d)' | ForEach-Object {
+# The report dates only the first segment. Advance the local day both inside a
+# segment and between segments before converting each boundary to UTC.
+$lastEnd = [datetime]::ParseExact($stamp, 'yyyyMMdd', [cultureinfo]::InvariantCulture)
+$segs = Select-String -LiteralPath $Report -Pattern '=== Segment (\d+)/(\d+) \(([^)]*)\).*?(\d\d:\d\d:\d\d) -> (\d\d:\d\d:\d\d)' | ForEach-Object {
     $m = $_.Matches[0].Groups
-    $a = [datetime]::SpecifyKind($day.Add([timespan]::Parse($m[4].Value)), 'Local').ToUniversalTime()
-    $b = [datetime]::SpecifyKind($day.Add([timespan]::Parse($m[5].Value)), 'Local').ToUniversalTime()
+    $a = $lastEnd.Date.Add([timespan]::Parse($m[4].Value))
+    # Only a large backwards jump suggests midnight, not a small overlap.
+    if (($lastEnd - $a).TotalHours -gt 12) { $a = $a.AddDays(1) }
+    $b = $a.Date.Add([timespan]::Parse($m[5].Value))
     if ($b -lt $a) { $b = $b.AddDays(1) }
+    $lastEnd = $b
     $route = ($m[3].Value -split ' run ')[0]
-    [pscustomobject]@{ N = [int]$m[1].Value; Of = [int]$m[2].Value; Name = $m[3].Value; Route = $route; From = $a; To = $b }
+    [pscustomobject]@{ N = [int]$m[1].Value; Of = [int]$m[2].Value; Name = $m[3].Value; Route = $route; From = $a.ToUniversalTime(); To = $b.ToUniversalTime() }
 }
 if (-not $segs) { throw 'No "=== Segment" lines in the report.' }
-$settings = Select-String -Path $Report -Pattern '^Settings:' | Select-Object -First 1
+$settings = Select-String -LiteralPath $Report -Pattern '^Settings:' | Select-Object -First 1
 if ($settings) { Write-Host $settings.Line }
 
 $rxFps = '^(\S+Z)\s.*?\s([\d.]+) fps, ([\d.]+) ms/frame'
 $rxFg  = '^(\S+Z)\s.*frame generation: ([\d.]+) presents a second, ([\d.]+) pictures shown; between presents longest ([\d.]+) ms'
 $rows = foreach ($f in $Log) {
-    foreach ($l in Get-Content $f) {
-        $l = $l -replace "`e\[[0-9;]*m", ''
+    foreach ($l in Get-Content -LiteralPath $f) {
+        $l = $l -replace '\x1b\[[0-9;]*m', ''
         $m = [regex]::Match($l, $rxFps)
         if ($m.Success) {
             [pscustomobject]@{ T = [datetime]::Parse($m.Groups[1].Value).ToUniversalTime(); Fps = [double]$m.Groups[2].Value; Ms = [double]$m.Groups[3].Value; Src = 'fps' }
@@ -47,16 +52,24 @@ $rows = foreach ($f in $Log) {
     }
 }
 if (-not $rows) { Write-Host 'No fps lines found in the log.'; return }
-# Prefer one source so the two kinds never mix.
-$src = if (($rows | Where-Object Src -eq 'fps')) { 'fps' } else { 'fg' }
-$rows = $rows | Where-Object Src -eq $src | Sort-Object T -Unique
+# Prefer one source across all segments. Menu FPS outside their windows
+# must not hide frame-generation records from the benchmark itself.
+$src = 'fg'
+$bySegment = @{}
+foreach ($s in $segs) {
+    $inside = @($rows | Where-Object { $_.T -ge $s.From -and $_.T -lt $s.To })
+    if (-not $inside.Count) { continue }
+    if ($inside.Src -contains 'fps') { $src = 'fps' }
+    $bySegment[$s.N] = $inside
+}
+if (-not $bySegment.Count) { Write-Host 'No log lines inside the report windows (is the log the right session?).'; return }
 Write-Host ("Source: {0}" -f $(if ($src -eq 'fps') { 'game fps lines (every 5 s)' } else { 'frame generation presents/s' }))
 Write-Host 'Note: the log has 5 s averages, so "min 5s" and "worst 5s ms" are the slowest 5 s window, not a per-frame 1% low.'
 ''
 $fmt = '{0,-4}{1,-26}{2,8}{3,10}{4,11}{5,13}{6,8}'
 Write-Host ($fmt -f 'Seg', 'Route', 'fps avg', 'min 5s', 'ms avg', 'worst 5s ms', 'lines')
 $res = foreach ($s in $segs) {
-    $r = $rows | Where-Object { $_.T -ge $s.From -and $_.T -lt $s.To }
+    $r = $bySegment[$s.N] | Where-Object Src -eq $src | Sort-Object T -Unique
     if ($r) {
         $o = [pscustomobject]@{
             N = $s.N; Name = $s.Name; Route = $s.Route
@@ -67,7 +80,6 @@ $res = foreach ($s in $segs) {
         $o
     }
 }
-if (-not $res) { Write-Host 'No log lines inside the report windows (is the log the right session?).'; return }
 ''
 "Overall: {0:N1} fps average over {1} segments" -f ($res | Measure-Object Fps -Average).Average, @($res).Count
 $byRoute = $res | Group-Object Route
